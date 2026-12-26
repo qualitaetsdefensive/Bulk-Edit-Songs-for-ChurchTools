@@ -114,7 +114,7 @@ The script reports the song as `FAILED` with the reason and goes on with the nex
 The token gives access to everything your account may do, so treat it like a password.
 
 - The script asks for it on every run and keeps it in memory only until it ends. It is never saved to a file or shown.
-- It is sent only to the domain you typed, always encrypted (https).
+- It is only sent to `<name>.church.tools`, always encrypted (https). Before the script asks for the token, it checks that there is a ChurchTools at this address and shows the name of the church. A ChurchTools at any other domain is not supported.
 - There is no option to pass it on the command line, because the terminal would save it in its history.
 
 ## License

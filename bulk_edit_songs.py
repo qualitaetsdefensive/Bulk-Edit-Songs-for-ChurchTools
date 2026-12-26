@@ -41,9 +41,9 @@ Before a deletion it always lists the songs and has you type the confirmation.
 It asks for the ChurchTools domain and a login token. The token's account must be allowed to edit the
 songs; moving a song needs that right for both its old and its new category.
 
-The login token is only kept in memory while the script runs. It is never written to a file, shown, or
-sent to any other address than the ChurchTools domain, and there is deliberately no option to pass it on
-the command line, where the shell would save it in its history.
+The login token is only kept in memory while the script runs. It is never written to a file or shown, and
+only sent to <name>.church.tools, after a check that there is a ChurchTools at this address. There is
+deliberately no option to pass it on the command line, where the shell would save it in its history.
 """
 
 import argparse
@@ -67,7 +67,7 @@ TIMEOUT_SECONDS = 30
 MAX_REDIRECTS = 5
 # The most songs ChurchTools returns in one list request.
 SONGS_PER_PAGE = 200
-# A name without a dot is a ChurchTools instance name: "mychurch" means mychurch.church.tools.
+# Every ChurchTools runs at https://<name>.church.tools. The login token is not sent anywhere else.
 INSTANCE_DOMAIN = ".church.tools"
 # The files --export-files saves: SongBeamer files and plain text.
 LYRICS_FILE_TYPES = ("sng", "txt")
@@ -214,15 +214,31 @@ def _error_message(error: urllib.error.HTTPError) -> str:
     return f"ChurchTools reported an error ({error.code}){details}."
 
 
-def base_url(domain: str) -> str:
-    """Turns "mychurch", "mychurch.church.tools" or a full address into the address of the ChurchTools instance.
+def base_url(entered: str) -> str:
+    """Returns the address of the ChurchTools the user typed: "mychurch", "mychurch.church.tools" or a full address.
 
-    It always starts with https, so the login token is never sent unencrypted.
+    Anything outside church.tools is an error, and the address always starts with https. So the login token can
+    neither reach a foreign server nor be sent unencrypted.
     """
-    domain = domain.strip().split("://")[-1].rstrip("/")
-    if "." not in domain:
-        domain += INSTANCE_DOMAIN
-    return f"https://{domain}"
+    name = entered.strip().lower().split("://")[-1].split("/")[0].removesuffix(INSTANCE_DOMAIN)
+    if not re.fullmatch(r"[a-z0-9-]+", name):
+        raise ChurchToolsError(f'"{entered.strip()}" is not a ChurchTools address. For mychurch.church.tools, enter: mychurch')
+    return f"https://{name}{INSTANCE_DOMAIN}"
+
+
+def church_name(url: str) -> str:
+    """Returns the name of the church whose ChurchTools runs at this address, which also proves that there is one.
+
+    ChurchTools tells this without a login, so the login token is not needed yet.
+    """
+    try:
+        with urllib.request.build_opener(NoRedirects).open(f"{url}/api/info", timeout=TIMEOUT_SECONDS) as response:
+            info = json.loads(response.read().decode("utf-8"))
+        if not isinstance(info, dict) or "siteName" not in info:
+            raise ValueError("unexpected answer")
+    except CONNECTION_ERRORS as error:
+        raise ChurchToolsError(f"no ChurchTools answered at {url}. Check the name and your internet connection ({error}).") from None
+    return info["siteName"]
 
 
 def ask_for_token() -> str:
@@ -570,8 +586,9 @@ def confirmed(args: argparse.Namespace, count: int) -> bool:
 def main() -> int:
     args = parse_arguments()
 
-    url = base_url(input("ChurchTools domain (for example mychurch.church.tools): "))
     try:
+        url = base_url(input("ChurchTools domain (for example mychurch.church.tools): "))
+        print(f'Found the ChurchTools of "{church_name(url)}".')
         churchtools = ChurchTools(url, ask_for_token())
         print(f"\nSigned in to {url} as {churchtools.user_name()}.")
         categories = churchtools.song_categories()
