@@ -42,7 +42,7 @@ Every condition you give must hold. Upper and lower case do not matter.
 
 ChurchTools counts the events of the last 12 months: the current month, including events still to come, and the 11 months before. The account needs the right "view song statistics" for this; without it, the column stays empty.
 
-An existing file is never overwritten. Together with a change or `--delete`, the file shows the songs as they were before.
+Together with a change or `--delete`, the file shows the songs as they were before.
 
 ### Change or delete them
 
