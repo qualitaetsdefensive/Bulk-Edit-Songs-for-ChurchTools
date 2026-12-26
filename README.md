@@ -40,6 +40,8 @@ Every condition you give must hold. Upper and lower case do not matter.
 - `.ods` is the open format of LibreOffice. Every value stays exactly as it is in ChurchTools.
 - `.csv` works with Excel and most other programs (columns separated by semicolons). They may turn some values into numbers, for example `0012345` into `12345`.
 
+Add `--usage` for a column with the number of events each song was used in. ChurchTools counts the current month, including events still to come, and the 11 months before. The account also needs the right "view song statistics".
+
 An existing file is never overwritten. Together with a change or `--delete`, the file shows the songs as they were before.
 
 ### Change or delete them
@@ -59,10 +61,10 @@ The script says how many songs it would change and asks before it starts. There 
 
 ### Examples
 
-Save a list of all songs:
+Save a list of all songs and how often they were used:
 
 ```bash
-python bulk_edit_songs.py --all --export songs.ods
+python bulk_edit_songs.py --all --export songs.ods --usage
 ```
 
 Tag all songs in "Hymns" that are not tagged "Modern":
