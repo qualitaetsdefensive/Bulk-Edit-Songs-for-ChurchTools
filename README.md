@@ -8,7 +8,7 @@ The script changes and deletes songs in your ChurchTools and cannot undo it. It 
 ## What you need
 
 - **Python 3.9 or newer.** No other packages are needed.
-- **A ChurchTools login token.** In ChurchTools: Persons > your profile > Permissions > Login-Token. The account must be allowed to edit the songs, also to delete them. To move songs, it needs that right in both the old and the new category.
+- **A ChurchTools login token.** In ChurchTools: Persons > your profile > Permissions > Login-Token. The account must be allowed to edit the songs, also to delete them. To move songs, it needs that right in both the old and the new category. For security reasons it is recommended to use an account with permission restricted to only the needed rights. Never use the login token of an admin.
 
 ## Usage
 
