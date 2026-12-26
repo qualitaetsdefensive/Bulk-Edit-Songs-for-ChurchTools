@@ -1,14 +1,14 @@
 # Bulk Edit Songs for ChurchTools
 
-A command line script that selects songs in [ChurchTools](https://church.tools) by category, tag and title, and then adds tags, removes tags or moves the songs to another category, all in one go.
+A command line script that selects songs in [ChurchTools](https://church.tools) by category, tag and title, and then adds tags, removes tags, moves the songs to another category or deletes them, all in one go.
 
 **Disclaimer:** This is an independent project. It is not affiliated with, endorsed by or supported by ChurchTools Innovations GmbH. The name "ChurchTools" is only used to say what the script works with. Please report problems here, not to the ChurchTools support.
-The script changes songs in your ChurchTools and cannot undo it. It is provided as is, without any warranty that it works or fits your purpose. You use it at your own risk; the author's liability, for example for lost or changed data, is excluded as far as the [license](LICENSE) and the law allow.
+The script changes and deletes songs in your ChurchTools and cannot undo it. It is provided as is, without any warranty that it works or fits your purpose. You use it at your own risk; the author's liability, for example for lost or changed data, is excluded as far as the [license](LICENSE) and the law allow.
 
 ## What you need
 
 - **Python 3.9 or newer.** No other packages are needed.
-- **A ChurchTools login token.** In ChurchTools: Persons > your profile > Permissions > Login-Token. The account must be allowed to edit the songs. To move songs, it needs that right in both the old and the new category.
+- **A ChurchTools login token.** In ChurchTools: Persons > your profile > Permissions > Login-Token. The account must be allowed to edit the songs, also to delete them. To move songs, it needs that right in both the old and the new category.
 
 ## Usage
 
@@ -33,17 +33,20 @@ Every condition you give must hold. Upper and lower case do not matter.
 | `--name TEXT` | have this text in their title | (only once) |
 | `--all` | exist: every song | |
 
-### Change them
+### Change or delete them
 
 | Option | What it does |
 |---|---|
 | `--add-tag NAME` | Adds a tag. ChurchTools creates it if it does not exist yet. Can be given several times. |
 | `--remove-tag NAME` | Removes a tag. Can be given several times. |
 | `--move-to CATEGORY` | Moves the songs to this category, which must already exist. |
-| `--dry-run` | Only lists what would change. |
-| `--yes` | Makes the changes without asking first. |
+| `--delete` | Deletes the songs for good. Cannot be combined with the options above. |
+| `--dry-run` | Only lists what would change or be deleted. |
+| `--yes` | Makes the changes without asking first. Not possible with `--delete`. |
 
 The script says how many songs it would change and asks before it starts. There is no undo, so use `--dry-run` first and try a new kind of change on a single song with `--name`.
+
+**Deleting** a song also deletes its arrangements and their files. Agendas that use the song, including past ones, keep their entry but lose the link to it. The script therefore always lists the songs first, and you have to type the confirmation, for example `delete 12`. It also stops if a tag you named does not exist, so a typo in `--not-tag` cannot delete the songs you want to keep.
 
 ### Examples
 
@@ -63,6 +66,12 @@ Replace the tag "Xmas" with "Christmas songs" (names with spaces need quotes):
 
 ```bash
 python bulk_edit_songs.py --tag Xmas --add-tag "Christmas songs" --remove-tag Xmas
+```
+
+Delete all songs in "Archive", except those tagged "Keep":
+
+```bash
+python bulk_edit_songs.py --category Archive --not-tag Keep --delete
 ```
 
 ### If a song fails

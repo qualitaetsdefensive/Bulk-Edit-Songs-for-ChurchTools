@@ -4,7 +4,7 @@
 #
 # Independent project, not affiliated with ChurchTools Innovations GmbH.
 # Provided as is, without any warranty; use it at your own risk (see the license).
-"""Selects ChurchTools songs by category, tag and title, and tags or moves them in bulk.
+"""Selects ChurchTools songs by category, tag and title, and tags, moves or deletes them in bulk.
 
 Selection (every condition given must hold; upper and lower case do not matter):
     --category NAME       in this song category; repeat it for "in any of these"
@@ -19,12 +19,18 @@ Changes (any combination; without any, the selected songs are only listed):
     --remove-tag NAME     repeatable
     --move-to CATEGORY    moves the songs into this song category
 
+Deletion (not together with other changes):
+    --delete              deletes the songs with their arrangements and files, for good
+
 Examples:
     python bulk_edit_songs.py --category Hymns --not-tag Christmas
     python bulk_edit_songs.py --category Hymns --add-tag Classic
     python bulk_edit_songs.py --tag English --not-category English --move-to English --dry-run
+    python bulk_edit_songs.py --category Archive --not-tag Keep --delete
 
 It counts the songs it would change and asks before changing them; --dry-run lists every change instead.
+Before a deletion it always lists the songs and has you type the confirmation.
+
 It asks for the ChurchTools domain and a login token. The token's account must be allowed to edit the
 songs; moving a song needs that right for both its old and its new category.
 
@@ -113,6 +119,10 @@ class ChurchTools:
             "shouldPractice": bool(song.get("shouldPractice")),
         }
         self._request("PUT", f"/songs/{song['id']}", details)
+
+    def delete_song(self, song_id: int) -> None:
+        """Deletes the song with its arrangements and their files. Agendas that use it lose the link to it."""
+        self._request("DELETE", f"/songs/{song_id}")
 
     def _request(self, method: str, path: str, body: Optional[dict] = None) -> Any:
         headers = dict(self._headers)
@@ -218,20 +228,25 @@ class SongChange:
     tags_to_add: list = field(default_factory=list)  # names
     tags_to_remove: list = field(default_factory=list)  # the song's tags, with their ids
     move_to: Optional[dict] = None  # a category
+    delete: bool = False
 
     @property
     def changes_anything(self) -> bool:
-        return bool(self.tags_to_add or self.tags_to_remove or self.move_to)
+        return bool(self.tags_to_add or self.tags_to_remove or self.move_to or self.delete)
 
     def describe(self) -> str:
+        if self.delete:
+            return "delete"
         parts = [f'+ "{name}"' for name in self.tags_to_add] + [f'- "{tag["name"]}"' for tag in self.tags_to_remove]
         if self.move_to:
             parts.append(f'move {self.song["category"]["name"]} > {self.move_to["name"]}')
         return ", ".join(parts)
 
 
-def plan_change(song: dict, add_tags: list, remove_tags: list, move_to: Optional[dict]) -> SongChange:
+def plan_change(song: dict, add_tags: list, remove_tags: list, move_to: Optional[dict], delete: bool) -> SongChange:
     """Works out what has to happen to the song; whatever is already as wanted is left out."""
+    if delete:
+        return SongChange(song, delete=True)
     return SongChange(
         song=song,
         tags_to_add=[name for name in add_tags if not has_tag(song, name)],
@@ -246,6 +261,9 @@ def apply_change(churchtools: ChurchTools, change: SongChange) -> None:
     Moving needs the most rights, so it comes first: if it is refused, the song is still as it was.
     Tags are removed last, so a song never loses a tag without getting the one that replaces it.
     """
+    if change.delete:
+        churchtools.delete_song(change.song["id"])
+        return
     if change.move_to:
         churchtools.move_song(change.song, change.move_to["id"])
     for name in change.tags_to_add:
@@ -274,10 +292,15 @@ def describe_selection(args: argparse.Namespace) -> str:
     return ", ".join(conditions) or "all songs"
 
 
-def warn_about_unknown_tags(args: argparse.Namespace, existing_tags: list) -> None:
-    """Points out tag names that do not exist in ChurchTools, which are most likely typos."""
+def check_tag_names(args: argparse.Namespace, existing_tags: list) -> None:
+    """Points out tag names that do not exist in ChurchTools, which are most likely typos.
+
+    Before a deletion this is an error: with a typo in --not-tag, the songs to keep would be deleted.
+    """
     for name in args.tag + args.not_tag + args.remove_tag:
         if not any(same_name(existing, name) for existing in existing_tags):
+            if args.delete:
+                raise ChurchToolsError(f'there is no song tag "{name}" in ChurchTools. Nothing was deleted.')
             print(f'  Note: there is no song tag "{name}" in ChurchTools.')
     for name in args.add_tag:
         if not any(same_name(existing, name) for existing in existing_tags):
@@ -292,8 +315,8 @@ def list_songs(songs: list) -> None:
 
 def parse_arguments() -> argparse.Namespace:
     parser = argparse.ArgumentParser(
-        description="Selects ChurchTools songs by category, tag and title, and tags or moves them in bulk.",
-        epilog="Without --add-tag, --remove-tag or --move-to, the selected songs are only listed.",
+        description="Selects ChurchTools songs by category, tag and title, and tags, moves or deletes them in bulk.",
+        epilog="Without --add-tag, --remove-tag, --move-to or --delete, the selected songs are only listed.",
     )
     selection = parser.add_argument_group("selection (every condition given must hold)")
     selection.add_argument("--category", action="append", default=[], metavar="NAME", help='in this song category; repeat for "in any of these"')
@@ -306,6 +329,7 @@ def parse_arguments() -> argparse.Namespace:
     changes.add_argument("--add-tag", action="append", default=[], metavar="NAME", help="add this tag")
     changes.add_argument("--remove-tag", action="append", default=[], metavar="NAME", help="remove this tag")
     changes.add_argument("--move-to", metavar="CATEGORY", help="move the songs into this song category")
+    changes.add_argument("--delete", action="store_true", help="delete the songs with their arrangements and files, for good")
     parser.add_argument("--dry-run", action="store_true", help="only show what would change")
     parser.add_argument("--yes", action="store_true", help="do not ask before making the changes")
 
@@ -316,7 +340,18 @@ def parse_arguments() -> argparse.Namespace:
     for name in args.add_tag:
         if any(same_name(name, removed) for removed in args.remove_tag):
             parser.error(f'"{name}" is given with both --add-tag and --remove-tag')
+    if args.delete and (args.add_tag or args.remove_tag or args.move_to):
+        parser.error("--delete cannot be combined with --add-tag, --remove-tag or --move-to")
+    if args.delete and args.yes:
+        parser.error("--delete always asks first, so it cannot be combined with --yes")
     return args
+
+
+def confirmed(args: argparse.Namespace, count: int) -> bool:
+    """Asks before anything is changed. A deletion is for good, so a quick "y" is not enough for it."""
+    if args.delete:
+        return input(f'\nType "delete {count}" to delete {songs_count(count)} for good: ').strip().lower() == f"delete {count}"
+    return args.yes or input(f"\nChange {songs_count(count)}? [y/N] ").strip().lower() in ("y", "yes", "j", "ja")
 
 
 def main() -> int:
@@ -335,38 +370,44 @@ def main() -> int:
             title_part=args.name,
         )
         move_to = find_category(categories, args.move_to) if args.move_to else None
-        warn_about_unknown_tags(args, churchtools.song_tag_names())
+        check_tag_names(args, churchtools.song_tag_names())
         selected = [song for song in churchtools.songs(selection.category_ids) if selection.matches(song)]
     except ChurchToolsError as error:
         print(f"Stopped: {error}")
         return 1
 
     print(f"Selected {songs_count(len(selected))}: {describe_selection(args)}.")
-    if not (args.add_tag or args.remove_tag or move_to):
+    if not (args.add_tag or args.remove_tag or move_to or args.delete):
         list_songs(selected)
         return 0
 
-    changes = [plan_change(song, args.add_tag, args.remove_tag, move_to) for song in selected]
+    changes = [plan_change(song, args.add_tag, args.remove_tag, move_to, args.delete) for song in selected]
     to_change = [change for change in changes if change.changes_anything]
     unchanged_count = len(changes) - len(to_change)
 
-    print(f"  {len(to_change):4} to change")
-    print(f"  {unchanged_count:4} already as wanted")
+    if not args.delete:
+        print(f"  {len(to_change):4} to change")
+        print(f"  {unchanged_count:4} already as wanted")
     if not to_change:
         print("\nNothing to do.")
         return 0
 
-    if args.dry_run:
+    if args.delete:
+        print("\nTo be deleted, with all their arrangements and files:")
+        list_songs(selected)
+    elif args.dry_run:
         print("\nWould change:")
         for change in to_change:
             print(f"  {change.song['name']}: {change.describe()}")
+    if args.dry_run:
         print("\nDry run: nothing was changed.")
         return 0
 
-    if not args.yes and input(f"\nChange {songs_count(len(to_change))}? [y/N] ").strip().lower() not in ("y", "yes", "j", "ja"):
+    if not confirmed(args, len(to_change)):
         print("Nothing was changed.")
         return 0
 
+    changed = "deleted" if args.delete else "changed"
     failed = 0
     width = len(str(len(to_change)))
     for number, change in enumerate(to_change, start=1):
@@ -378,10 +419,11 @@ def main() -> int:
             print(f"{prefix}: FAILED, {error}")
             failed += 1
         except KeyboardInterrupt:
-            print(f"\nStopped by you after {number - 1 - failed} songs were changed.")
+            print(f"\nStopped by you after {number - 1 - failed} songs were {changed}.")
             return 130
 
-    print(f"\nDone: {len(to_change) - failed} changed, {failed} failed, {unchanged_count} already as wanted.")
+    unchanged = f", {unchanged_count} already as wanted" if not args.delete else ""
+    print(f"\nDone: {len(to_change) - failed} {changed}, {failed} failed{unchanged}.")
     return 1 if failed else 0
 
 
