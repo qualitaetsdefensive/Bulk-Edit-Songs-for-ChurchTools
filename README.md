@@ -1,4 +1,4 @@
-# Bulk Edit Songs for ChurchTools
+# Bulk Edit Songs in ChurchTools
 
 A command line script that selects songs in [ChurchTools](https://church.tools) by category, tag and title, and then exports the list, adds tags, removes tags, moves the songs to another category or deletes them, all in one go.
 
