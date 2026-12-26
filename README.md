@@ -35,12 +35,12 @@ Every condition you give must hold. Upper and lower case do not matter.
 
 ### Export the list
 
-`--export FILE` saves the selected songs as a spreadsheet with ID, title, category, tags, author, copyright and CCLI number. The file ending decides the format:
+`--export FILE` saves the selected songs as a spreadsheet with ID, title, category, tags, author, copyright, CCLI number and the number of events each song was used in. The file ending decides the format:
 
 - `.ods` is the open format of LibreOffice. Every value stays exactly as it is in ChurchTools.
 - `.csv` works with Excel and most other programs (columns separated by semicolons). They may turn some values into numbers, for example `0012345` into `12345`.
 
-Add `--usage` for a column with the number of events each song was used in. ChurchTools counts the current month, including events still to come, and the 11 months before. The account also needs the right "view song statistics".
+ChurchTools counts the events of the last 12 months: the current month, including events still to come, and the 11 months before. The account needs the right "view song statistics" for this; without it, the column stays empty.
 
 An existing file is never overwritten. Together with a change or `--delete`, the file shows the songs as they were before.
 
@@ -64,7 +64,7 @@ The script says how many songs it would change and asks before it starts. There 
 Save a list of all songs and how often they were used:
 
 ```bash
-python bulk_edit_songs.py --all --export songs.ods --usage
+python bulk_edit_songs.py --all --export songs.ods
 ```
 
 Tag all songs in "Hymns" that are not tagged "Modern":

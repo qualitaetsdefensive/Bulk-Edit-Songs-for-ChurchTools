@@ -16,7 +16,6 @@ Selection (every condition given must hold; upper and lower case do not matter):
 
 Export:
     --export FILE         saves the list of songs as a spreadsheet, FILE.csv or FILE.ods (LibreOffice)
-    --usage               adds how many events of the last 12 months each song was used in
 
 Changes (any combination; without any, the selected songs are only listed):
     --add-tag NAME        repeatable; ChurchTools creates a tag that does not exist yet
@@ -64,13 +63,14 @@ TIMEOUT_SECONDS = 30
 SONGS_PER_PAGE = 200
 # A name without a dot is a ChurchTools instance name: "mychurch" means mychurch.church.tools.
 INSTANCE_DOMAIN = ".church.tools"
-# What an account is missing when ChurchTools refuses a request.
-EDIT_RIGHT = "the right to edit songs in this category (for a move, in both categories)"
-USAGE_RIGHT = 'the right "view song statistics" for --usage'
 
 
 class ChurchToolsError(Exception):
     """A request to ChurchTools failed. The message is meant to be shown to the user."""
+
+
+class NotAllowedError(ChurchToolsError):
+    """The account does not have the right to do this."""
 
 
 class NoRedirects(urllib.request.HTTPRedirectHandler):
@@ -98,16 +98,18 @@ class ChurchTools:
         """Returns the names of all song tags, also those no song uses."""
         return [tag.get("name", "") for tag in self._request("GET", "/tags/song")["data"]]
 
-    def songs(self, category_ids: list, with_usage: bool) -> list:
-        """Returns all songs, or those of these categories, each with its tags and, if wanted, where it was used."""
+    def songs(self, category_ids: list, with_usage: bool = False) -> list:
+        """Returns all songs, or those of these categories, each with its tags.
+
+        With usage, each song also says where it was used in the last 12 months; that needs an extra right.
+        """
         filters = "".join(f"&song_category_ids[]={category_id}" for category_id in category_ids)
         if with_usage:
             filters += "&include[]=usage"
         songs: list = []
         page = 1
         while True:
-            path = f"/songs?include[]=tags&limit={SONGS_PER_PAGE}&page={page}{filters}"
-            answer = self._request("GET", path, needed_right=USAGE_RIGHT if with_usage else EDIT_RIGHT)
+            answer = self._request("GET", f"/songs?include[]=tags&limit={SONGS_PER_PAGE}&page={page}{filters}")
             songs += answer["data"]
             if page >= answer.get("meta", {}).get("pagination", {}).get("lastPage", page):
                 return songs
@@ -140,7 +142,7 @@ class ChurchTools:
         """Deletes the song with its arrangements and their files. Agendas that use it lose the link to it."""
         self._request("DELETE", f"/songs/{song_id}")
 
-    def _request(self, method: str, path: str, body: Optional[dict] = None, needed_right: str = EDIT_RIGHT) -> Any:
+    def _request(self, method: str, path: str, body: Optional[dict] = None) -> Any:
         headers = dict(self._headers)
         data = None
         if body is not None:
@@ -152,12 +154,13 @@ class ChurchTools:
             with self._opener.open(request, timeout=TIMEOUT_SECONDS) as response:
                 return json.loads(response.read().decode("utf-8") or "{}")
         except urllib.error.HTTPError as error:
-            raise ChurchToolsError(_error_message(error, needed_right)) from None
+            error_type = NotAllowedError if error.code == 403 else ChurchToolsError
+            raise error_type(_error_message(error)) from None
         except (urllib.error.URLError, OSError, ValueError) as error:
             raise ChurchToolsError(f"ChurchTools could not be reached at {self.base_url} ({error}).") from None
 
 
-def _error_message(error: urllib.error.HTTPError, needed_right: str) -> str:
+def _error_message(error: urllib.error.HTTPError) -> str:
     if error.code == 401:
         return "ChurchTools did not accept the login token."
     if 300 <= error.code < 400:
@@ -169,7 +172,7 @@ def _error_message(error: urllib.error.HTTPError, needed_right: str) -> str:
         message = None
     details = f": {message}" if message else ""
     if error.code == 403:
-        return f"not allowed (403){details}. The account needs {needed_right}."
+        return f"not allowed (403){details}. The account needs the right to edit songs in this category (for a move, in both categories)."
     return f"ChurchTools reported an error ({error.code}){details}."
 
 
@@ -329,6 +332,16 @@ def list_songs(songs: list) -> None:
         print(f"  {song['name']}  [{song['category']['name']}]  ({tags})")
 
 
+def fetch_songs(churchtools: ChurchTools, category_ids: list, for_export: bool) -> list:
+    """Returns the songs; for an export also with their usage, if the account may see it."""
+    if for_export:
+        try:
+            return churchtools.songs(category_ids, with_usage=True)
+        except NotAllowedError:
+            print('  Note: the usage column stays empty, because the account lacks the right "view song statistics".')
+    return churchtools.songs(category_ids)
+
+
 def usage_count(song: dict) -> Optional[int]:
     """Returns the number of events the song was used in; None if ChurchTools did not say.
 
@@ -338,16 +351,12 @@ def usage_count(song: dict) -> Optional[int]:
     return None if uses is None else len({use["eventId"] for use in uses})
 
 
-def song_table(songs: list, with_usage: bool) -> list:
+def song_table(songs: list) -> list:
     """Returns the songs as rows of texts and numbers for an export, the column names first."""
-    rows = [["ID", "Title", "Category", "Tags", "Author", "Copyright", "CCLI number"]]
-    if with_usage:
-        rows[0].append("Events in 12 months")
+    rows = [["ID", "Title", "Category", "Tags", "Author", "Copyright", "CCLI number", "Events in 12 months"]]
     for song in songs:
         details = [song["id"], song["name"], song["category"]["name"], ", ".join(tag_names(song))]
-        details += [song.get("author"), song.get("copyright"), song.get("ccli")]
-        if with_usage:
-            details.append(usage_count(song))
+        details += [song.get("author"), song.get("copyright"), song.get("ccli"), usage_count(song)]
         rows.append(["" if detail is None else detail for detail in details])
     return rows
 
@@ -418,7 +427,6 @@ def parse_arguments() -> argparse.Namespace:
     selection.add_argument("--all", action="store_true", help="every song, when no other condition is given")
     export = parser.add_argument_group("export")
     export.add_argument("--export", type=Path, metavar="FILE", help="save the list of songs as a spreadsheet, FILE.csv or FILE.ods (LibreOffice)")
-    export.add_argument("--usage", action="store_true", help='add how many events of the last 12 months each song was used in; needs the right "view song statistics"')
     changes = parser.add_argument_group("changes")
     changes.add_argument("--add-tag", action="append", default=[], metavar="NAME", help="add this tag")
     changes.add_argument("--remove-tag", action="append", default=[], metavar="NAME", help="remove this tag")
@@ -431,8 +439,6 @@ def parse_arguments() -> argparse.Namespace:
     has_condition = args.category or args.not_category or args.tag or args.not_tag or args.name
     if not has_condition and not args.all:
         parser.error("choose songs with --category, --not-category, --tag, --not-tag or --name, or use --all for every song")
-    if args.usage and not args.export:
-        parser.error("--usage adds a column to the exported list, so it needs --export")
     if args.export and args.export.suffix.lower() not in EXPORT_WRITERS:
         parser.error(f"the file name for --export must end in {' or '.join(EXPORT_WRITERS)}")
     if args.export and args.export.exists():
@@ -471,7 +477,7 @@ def main() -> int:
         )
         move_to = find_category(categories, args.move_to) if args.move_to else None
         check_tag_names(args, churchtools.song_tag_names())
-        selected = [song for song in churchtools.songs(selection.category_ids, args.usage) if selection.matches(song)]
+        selected = [song for song in fetch_songs(churchtools, selection.category_ids, bool(args.export)) if selection.matches(song)]
     except ChurchToolsError as error:
         print(f"Stopped: {error}")
         return 1
@@ -480,7 +486,7 @@ def main() -> int:
     # Before any change, so the file shows the songs as they were.
     if args.export:
         try:
-            EXPORT_WRITERS[args.export.suffix.lower()](song_table(selected, args.usage), args.export)
+            EXPORT_WRITERS[args.export.suffix.lower()](song_table(selected), args.export)
         except OSError as error:
             print(f'Stopped: "{args.export}" could not be written ({error.strerror}).')
             return 1
