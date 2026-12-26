@@ -16,6 +16,7 @@ Selection (every condition given must hold; upper and lower case do not matter):
 
 Export:
     --export FILE         saves the list of songs as a spreadsheet, FILE.csv or FILE.ods (LibreOffice)
+    --export-files FOLDER saves the .sng and .txt files of the songs in this folder
 
 Changes (any combination; without any, the selected songs are only listed):
     --add-tag NAME        repeatable; ChurchTools creates a tag that does not exist yet
@@ -28,6 +29,7 @@ Deletion (not together with other changes):
 Examples:
     python bulk_edit_songs.py --category Hymns --not-tag Christmas
     python bulk_edit_songs.py --all --export songs.ods
+    python bulk_edit_songs.py --category Hymns --export-files lyrics
     python bulk_edit_songs.py --category Hymns --add-tag Classic
     python bulk_edit_songs.py --tag English --not-category English --move-to English --dry-run
     python bulk_edit_songs.py --category Archive --not-tag Keep --delete
@@ -46,10 +48,12 @@ the command line, where the shell would save it in its history.
 import argparse
 import csv
 import getpass
+import http.client
 import json
 import re
 import sys
 import urllib.error
+import urllib.parse
 import urllib.request
 import warnings
 import zipfile
@@ -59,10 +63,15 @@ from typing import Any, Optional
 from xml.sax.saxutils import escape
 
 TIMEOUT_SECONDS = 30
+MAX_REDIRECTS = 5
 # The most songs ChurchTools returns in one list request.
 SONGS_PER_PAGE = 200
 # A name without a dot is a ChurchTools instance name: "mychurch" means mychurch.church.tools.
 INSTANCE_DOMAIN = ".church.tools"
+# The files --export-files saves: SongBeamer files and plain text.
+LYRICS_FILE_TYPES = (".sng", ".txt")
+# What goes wrong when there is no connection, or it breaks off.
+CONNECTION_ERRORS = (urllib.error.URLError, http.client.HTTPException, OSError, ValueError)
 
 
 class ChurchToolsError(Exception):
@@ -98,18 +107,18 @@ class ChurchTools:
         """Returns the names of all song tags, also those no song uses."""
         return [tag.get("name", "") for tag in self._request("GET", "/tags/song")["data"]]
 
-    def songs(self, category_ids: list, with_usage: bool = False) -> list:
-        """Returns all songs, or those of these categories, each with its tags.
+    def songs(self, category_ids: list, details: list) -> list:
+        """Returns all songs, or those of these categories.
 
-        With usage, each song also says where it was used in the last 12 months; that needs an extra right.
+        Details are what ChurchTools adds to each song: "tags", "arrangements" (with their files) and "usage" (where
+        the song was used in the last 12 months; that needs an extra right).
         """
         filters = "".join(f"&song_category_ids[]={category_id}" for category_id in category_ids)
-        if with_usage:
-            filters += "&include[]=usage"
+        filters += "".join(f"&include[]={detail}" for detail in details)
         songs: list = []
         page = 1
         while True:
-            answer = self._request("GET", f"/songs?include[]=tags&limit={SONGS_PER_PAGE}&page={page}{filters}")
+            answer = self._request("GET", f"/songs?limit={SONGS_PER_PAGE}&page={page}{filters}")
             songs += answer["data"]
             if page >= answer.get("meta", {}).get("pagination", {}).get("lastPage", page):
                 return songs
@@ -142,6 +151,34 @@ class ChurchTools:
         """Deletes the song with its arrangements and their files. Agendas that use it lose the link to it."""
         self._request("DELETE", f"/songs/{song_id}")
 
+    def download_file(self, url: str) -> bytes:
+        """Downloads a file attached to an arrangement.
+
+        ChurchTools first answers with a redirect and a session cookie, and delivers the file once the cookie comes
+        back. The login token is only sent to ChurchTools itself, wherever a redirect leads.
+        """
+        opener = urllib.request.build_opener(NoRedirects, urllib.request.HTTPCookieProcessor())
+        for _ in range(MAX_REDIRECTS):
+            headers = {"Authorization": self._headers["Authorization"]} if self._is_own_address(url) else {}
+            try:
+                with opener.open(urllib.request.Request(url, headers=headers), timeout=TIMEOUT_SECONDS) as response:
+                    # A web page instead of the file, for example the login page.
+                    if response.headers.get_content_type() == "text/html":
+                        raise ChurchToolsError("ChurchTools did not deliver the file.")
+                    return response.read()
+            except urllib.error.HTTPError as answer:
+                location = answer.headers.get("Location")
+                if not (300 <= answer.code < 400 and location):
+                    raise ChurchToolsError(f"ChurchTools refused the download ({answer.code}).") from None
+                url = urllib.parse.urljoin(url, location)
+            except CONNECTION_ERRORS as error:
+                raise ChurchToolsError(f"the file could not be downloaded ({error}).") from None
+        raise ChurchToolsError("ChurchTools kept redirecting the download.")
+
+    def _is_own_address(self, url: str) -> bool:
+        address, own = urllib.parse.urlsplit(url), urllib.parse.urlsplit(self.base_url)
+        return (address.scheme, address.hostname, address.port) == (own.scheme, own.hostname, own.port)
+
     def _request(self, method: str, path: str, body: Optional[dict] = None) -> Any:
         headers = dict(self._headers)
         data = None
@@ -156,7 +193,7 @@ class ChurchTools:
         except urllib.error.HTTPError as error:
             error_type = NotAllowedError if error.code == 403 else ChurchToolsError
             raise error_type(_error_message(error)) from None
-        except (urllib.error.URLError, OSError, ValueError) as error:
+        except CONNECTION_ERRORS as error:
             raise ChurchToolsError(f"ChurchTools could not be reached at {self.base_url} ({error}).") from None
 
 
@@ -332,14 +369,15 @@ def list_songs(songs: list) -> None:
         print(f"  {song['name']}  [{song['category']['name']}]  ({tags})")
 
 
-def fetch_songs(churchtools: ChurchTools, category_ids: list, for_export: bool) -> list:
-    """Returns the songs; for an export also with their usage, if the account may see it."""
-    if for_export:
+def fetch_songs(churchtools: ChurchTools, category_ids: list, args: argparse.Namespace) -> list:
+    """Returns the songs with the details the exports need; without the usage if the account may not see it."""
+    details = ["tags", "arrangements"] if args.export_files else ["tags"]
+    if args.export:
         try:
-            return churchtools.songs(category_ids, with_usage=True)
+            return churchtools.songs(category_ids, details + ["usage"])
         except NotAllowedError:
             print('  Note: the usage column stays empty, because the account lacks the right "view song statistics".')
-    return churchtools.songs(category_ids)
+    return churchtools.songs(category_ids, details)
 
 
 def usage_count(song: dict) -> Optional[int]:
@@ -413,10 +451,67 @@ def write_ods(rows: list, path: Path) -> None:
 EXPORT_WRITERS = {".csv": write_csv, ".ods": write_ods}
 
 
+def lyrics_files(song: dict) -> list:
+    """Returns the .sng and .txt files of all arrangements of the song."""
+    files = [file for arrangement in song.get("arrangements") or [] for file in arrangement.get("files") or []]
+    return [file for file in files if str(file.get("name", "")).lower().endswith(LYRICS_FILE_TYPES)]
+
+
+def free_file_name(name: str, taken: set) -> str:
+    """Returns the name for a new file, as "name (2)" if another file has it already, and adds it to the taken ones.
+
+    Characters a file name must not contain are replaced; without slashes, no file can end up outside the folder.
+    """
+    name = re.sub(r'[\x00-\x1f<>:"/\\|?*]', "_", name)
+    free_name, number = name, 2
+    # On Windows and macOS, names that only differ in upper and lower case are the same file.
+    while free_name.casefold() in taken:
+        free_name = f"{Path(name).stem} ({number}){Path(name).suffix}"
+        number += 1
+    taken.add(free_name.casefold())
+    return free_name
+
+
+def save_lyrics_files(churchtools: ChurchTools, songs: list, folder: Path) -> int:
+    """Saves the .sng and .txt files of the songs in the folder. Returns how many could not be saved."""
+    folder.mkdir(parents=True, exist_ok=True)
+    taken: set = set()
+    failed = 0
+    print(f"\nSaving the .sng and .txt files to {folder}:")
+    for song in songs:
+        files = lyrics_files(song)
+        if not files:
+            print(f"  {song['name']}: no .sng or .txt file")
+        for file in files:
+            name = free_file_name(file["name"], taken)
+            try:
+                content = churchtools.download_file(file["fileUrl"])
+                (folder / name).write_bytes(content)
+                print(f"  {song['name']}: {name}")
+            except (ChurchToolsError, OSError) as error:
+                print(f"  {song['name']}: {name}: FAILED, {error}")
+                failed += 1
+    saved = len(taken) - failed
+    print(f"Saved {saved} {'file' if saved == 1 else 'files'}, {failed} failed.")
+    return failed
+
+
+def run_exports(churchtools: ChurchTools, songs: list, args: argparse.Namespace) -> bool:
+    """Saves the list and the files, as far as asked for. Returns whether everything could be saved."""
+    try:
+        if args.export:
+            EXPORT_WRITERS[args.export.suffix.lower()](song_table(songs), args.export)
+            print(f"Saved the list to {args.export}.")
+        return not args.export_files or save_lyrics_files(churchtools, songs, args.export_files) == 0
+    except OSError as error:
+        print(f'"{error.filename}" could not be written ({error.strerror}).')
+        return False
+
+
 def parse_arguments() -> argparse.Namespace:
     parser = argparse.ArgumentParser(
         description="Selects ChurchTools songs by category, tag and title, and exports, tags, moves or deletes them in bulk.",
-        epilog="Without --export or a change, the selected songs are only listed.",
+        epilog="Without an export or a change, the selected songs are only listed.",
     )
     selection = parser.add_argument_group("selection (every condition given must hold)")
     selection.add_argument("--category", action="append", default=[], metavar="NAME", help='in this song category; repeat for "in any of these"')
@@ -427,6 +522,7 @@ def parse_arguments() -> argparse.Namespace:
     selection.add_argument("--all", action="store_true", help="every song, when no other condition is given")
     export = parser.add_argument_group("export")
     export.add_argument("--export", type=Path, metavar="FILE", help="save the list of songs as a spreadsheet, FILE.csv or FILE.ods (LibreOffice)")
+    export.add_argument("--export-files", type=Path, metavar="FOLDER", help="save the .sng and .txt files of the songs in this new or empty folder")
     changes = parser.add_argument_group("changes")
     changes.add_argument("--add-tag", action="append", default=[], metavar="NAME", help="add this tag")
     changes.add_argument("--remove-tag", action="append", default=[], metavar="NAME", help="remove this tag")
@@ -443,6 +539,9 @@ def parse_arguments() -> argparse.Namespace:
         parser.error(f"the file name for --export must end in {' or '.join(EXPORT_WRITERS)}")
     if args.export and args.export.exists():
         parser.error(f'"{args.export}" already exists. Choose another file name for --export')
+    folder = args.export_files
+    if folder and folder.exists() and (not folder.is_dir() or any(folder.iterdir())):
+        parser.error(f'"{folder}" is not an empty folder. Choose another folder for --export-files')
     for name in args.add_tag:
         if any(same_name(name, removed) for removed in args.remove_tag):
             parser.error(f'"{name}" is given with both --add-tag and --remove-tag')
@@ -477,23 +576,19 @@ def main() -> int:
         )
         move_to = find_category(categories, args.move_to) if args.move_to else None
         check_tag_names(args, churchtools.song_tag_names())
-        selected = [song for song in fetch_songs(churchtools, selection.category_ids, bool(args.export)) if selection.matches(song)]
+        selected = [song for song in fetch_songs(churchtools, selection.category_ids, args) if selection.matches(song)]
     except ChurchToolsError as error:
         print(f"Stopped: {error}")
         return 1
 
     print(f"Selected {songs_count(len(selected))}: {describe_selection(args)}.")
-    # Before any change, so the file shows the songs as they were.
-    if args.export:
-        try:
-            EXPORT_WRITERS[args.export.suffix.lower()](song_table(selected), args.export)
-        except OSError as error:
-            print(f'Stopped: "{args.export}" could not be written ({error.strerror}).')
-            return 1
-        print(f"Saved the list to {args.export}.")
+    # Before any change, so the exports show the songs as they were and nothing is deleted that could not be saved.
+    if not run_exports(churchtools, selected, args):
+        print("Stopped: not everything could be saved. Nothing was changed in ChurchTools.")
+        return 1
 
     if not (args.add_tag or args.remove_tag or move_to or args.delete):
-        if not args.export:
+        if not (args.export or args.export_files):
             list_songs(selected)
         return 0
 

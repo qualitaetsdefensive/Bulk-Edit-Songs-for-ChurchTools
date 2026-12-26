@@ -1,6 +1,6 @@
 # Bulk Edit Songs in ChurchTools
 
-A command line script that selects songs in [ChurchTools](https://church.tools) by category, tag and title, and then exports the list, adds tags, removes tags, moves the songs to another category or deletes them, all in one go.
+A command line script that selects songs in [ChurchTools](https://church.tools) by category, tag and title, and then exports the list or the lyrics files, adds tags, removes tags, moves the songs to another category or deletes them, all in one go.
 
 **Disclaimer:** This is an independent project. It is not affiliated with, endorsed by or supported by ChurchTools Innovations GmbH. The name "ChurchTools" is only used to say what the script works with. Please report problems here, not to the ChurchTools support.
 The script changes and deletes songs in your ChurchTools and cannot undo it. It is provided as is, without any warranty that it works or fits your purpose. You use it at your own risk; the author's liability, for example for lost or changed data, is excluded as far as the [license](LICENSE) and the law allow.
@@ -44,6 +44,14 @@ ChurchTools counts the events of the last 12 months: the current month, includin
 
 Together with a change or `--delete`, the file shows the songs as they were before.
 
+### Export the lyrics files
+
+`--export-files FOLDER` saves the `.sng` and `.txt` files of the selected songs, from all their arrangements, in a new or empty folder. The files keep their names; if two have the same name, the second one becomes `name (2)`. Other files, such as PDFs, are not saved.
+
+Together with a change or `--delete`, the files are saved first. If one cannot be saved, the script stops before it changes or deletes anything.
+
+Lyrics are usually protected by copyright. Make sure that you are allowed to copy them, for example through a CCLI license.
+
 ### Change or delete them
 
 | Option | What it does |
@@ -65,6 +73,12 @@ Save a list of all songs and how often they were used:
 
 ```bash
 python bulk_edit_songs.py --all --export songs.ods
+```
+
+Save the lyrics files of all songs in "Hymns" in the folder "lyrics":
+
+```bash
+python bulk_edit_songs.py --category Hymns --export-files lyrics
 ```
 
 Tag all songs in "Hymns" that are not tagged "Modern":
