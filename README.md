@@ -1,0 +1,85 @@
+# Bulk Edit Songs for ChurchTools
+
+A command line script that selects songs in [ChurchTools](https://church.tools) by category, tag and title, and then adds tags, removes tags or moves the songs to another category, all in one go.
+
+> **Not an official ChurchTools product.** This is an independent project. It is not affiliated with, endorsed by or supported by ChurchTools Innovations GmbH. The name "ChurchTools" is only used to say what the script works with. Please report problems here, not to the ChurchTools support.
+>
+> **No guarantees.** The script changes songs in your ChurchTools and cannot undo it. It is provided as is, without any warranty that it works or fits your purpose. You use it at your own risk; the author's liability, for example for lost or changed data, is excluded as far as the [license](LICENSE) and the law allow.
+
+## What you need
+
+- **Python 3.9 or newer.** No other packages are needed.
+- **A ChurchTools login token.** In ChurchTools: Persons > your profile > Permissions > Login-Token. The account must be allowed to edit the songs. To move songs, it needs that right in both the old and the new category.
+
+## Usage
+
+Download `bulk_edit_songs.py`, open a terminal in its folder and run it with your conditions. On macOS and Linux, type `python3` instead of `python`.
+
+```bash
+python bulk_edit_songs.py --category Hymns
+```
+
+The script asks for your ChurchTools domain (`mychurch` is enough for `mychurch.church.tools`) and the login token. Without a change option, as here, it only lists the selected songs.
+
+### Select songs
+
+Every condition you give must hold. Upper and lower case do not matter.
+
+| Option | Selects songs that | Given several times |
+|---|---|---|
+| `--category NAME` | are in this category | in any of them |
+| `--not-category NAME` | are not in this category | in none of them |
+| `--tag NAME` | have this tag | have all of them |
+| `--not-tag NAME` | do not have this tag | have none of them |
+| `--name TEXT` | have this text in their title | (only once) |
+| `--all` | exist: every song | |
+
+### Change them
+
+| Option | What it does |
+|---|---|
+| `--add-tag NAME` | Adds a tag. ChurchTools creates it if it does not exist yet. Can be given several times. |
+| `--remove-tag NAME` | Removes a tag. Can be given several times. |
+| `--move-to CATEGORY` | Moves the songs to this category, which must already exist. |
+| `--dry-run` | Only lists what would change. |
+| `--yes` | Makes the changes without asking first. |
+
+The script says how many songs it would change and asks before it starts. There is no undo, so use `--dry-run` first and try a new kind of change on a single song with `--name`.
+
+### Examples
+
+Tag all songs in "Hymns" that are not tagged "Modern":
+
+```bash
+python bulk_edit_songs.py --category Hymns --not-tag Modern --add-tag Classic
+```
+
+Move all songs tagged "English" to the category "English", but only show what would happen:
+
+```bash
+python bulk_edit_songs.py --tag English --move-to English --dry-run
+```
+
+Replace the tag "Xmas" with "Christmas songs" (names with spaces need quotes):
+
+```bash
+python bulk_edit_songs.py --tag Xmas --add-tag "Christmas songs" --remove-tag Xmas
+```
+
+### If a song fails
+
+The script reports the song as `FAILED` with the reason and goes on with the next one. If several changes were planned for that song, some of them may already be made, so check it in ChurchTools.
+
+## Your login token
+
+The token gives access to everything your account may do, so treat it like a password.
+
+- The script asks for it on every run and keeps it in memory only until it ends. It is never saved to a file or shown.
+- It is sent only to the domain you typed, always encrypted (https).
+- There is no option to pass it on the command line, because the terminal would save it in its history.
+
+## License
+
+Copyright (c) 2026 qualitaetsdefensive. Licensed under the [EUPL, version 1.2](LICENSE).
+
+The [German text](https://interoperable-europe.ec.europa.eu/sites/default/files/custom-page/attachment/eupl_v1.2_de.pdf) is equally valid. In short: if you pass on a changed version, you must share its source code under the same terms.

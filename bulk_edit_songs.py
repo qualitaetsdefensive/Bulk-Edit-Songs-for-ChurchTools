@@ -1,0 +1,393 @@
+# Copyright (c) 2026 qualitaetsdefensive
+# Licensed under the EUPL, version 1.2
+# SPDX-License-Identifier: EUPL-1.2
+#
+# Independent project, not affiliated with ChurchTools Innovations GmbH.
+# Provided as is, without any warranty; use it at your own risk (see the license).
+"""Selects ChurchTools songs by category, tag and title, and tags or moves them in bulk.
+
+Selection (every condition given must hold; upper and lower case do not matter):
+    --category NAME       in this song category; repeat it for "in any of these"
+    --not-category NAME   not in this song category; repeatable
+    --tag NAME            has this tag; repeat it for "has all of these"
+    --not-tag NAME        does not have this tag; repeatable
+    --name TEXT           the song title contains this text
+    --all                 every song, when no other condition is given
+
+Changes (any combination; without any, the selected songs are only listed):
+    --add-tag NAME        repeatable; ChurchTools creates a tag that does not exist yet
+    --remove-tag NAME     repeatable
+    --move-to CATEGORY    moves the songs into this song category
+
+Examples:
+    python bulk_edit_songs.py --category Hymns --not-tag Christmas
+    python bulk_edit_songs.py --category Hymns --add-tag Classic
+    python bulk_edit_songs.py --tag English --not-category English --move-to English --dry-run
+
+It counts the songs it would change and asks before changing them; --dry-run lists every change instead.
+It asks for the ChurchTools domain and a login token. The token's account must be allowed to edit the
+songs; moving a song needs that right for both its old and its new category.
+
+The login token is only kept in memory while the script runs. It is never written to a file, shown, or
+sent to any other address than the ChurchTools domain, and there is deliberately no option to pass it on
+the command line, where the shell would save it in its history.
+"""
+
+import argparse
+import getpass
+import json
+import sys
+import urllib.error
+import urllib.request
+import warnings
+from dataclasses import dataclass, field
+from typing import Any, Optional
+
+TIMEOUT_SECONDS = 30
+# The most songs ChurchTools returns in one list request.
+SONGS_PER_PAGE = 200
+# A name without a dot is a ChurchTools instance name: "mychurch" means mychurch.church.tools.
+INSTANCE_DOMAIN = ".church.tools"
+
+
+class ChurchToolsError(Exception):
+    """A request to ChurchTools failed. The message is meant to be shown to the user."""
+
+
+class NoRedirects(urllib.request.HTTPRedirectHandler):
+    """Does not follow redirects, because urllib would send the login token on to the new address."""
+
+    def redirect_request(self, *args: Any) -> None:
+        return None
+
+
+class ChurchTools:
+    def __init__(self, base_url: str, login_token: str):
+        self.base_url = base_url
+        self._opener = urllib.request.build_opener(NoRedirects)
+        self._headers = {"Authorization": f"Login {login_token}", "Accept": "application/json"}
+
+    def user_name(self) -> str:
+        """Returns the name of the signed-in person, which also proves that the token works."""
+        person = self._request("GET", "/whoami?only_allow_authenticated=true")["data"]
+        return f"{person.get('firstName', '')} {person.get('lastName', '')}".strip()
+
+    def song_categories(self) -> list:
+        return self._request("GET", "/song/categories")["data"]
+
+    def song_tag_names(self) -> list:
+        """Returns the names of all song tags, also those no song uses."""
+        return [tag.get("name", "") for tag in self._request("GET", "/tags/song")["data"]]
+
+    def songs(self, category_ids: list) -> list:
+        """Returns all songs, or those of these categories, each with its tags."""
+        filters = "".join(f"&song_category_ids[]={category_id}" for category_id in category_ids)
+        songs: list = []
+        page = 1
+        while True:
+            answer = self._request("GET", f"/songs?include[]=tags&limit={SONGS_PER_PAGE}&page={page}{filters}")
+            songs += answer["data"]
+            if page >= answer.get("meta", {}).get("pagination", {}).get("lastPage", page):
+                return songs
+            page += 1
+
+    def add_tag(self, song_id: int, tag_name: str) -> None:
+        """Attaches the tag to the song. ChurchTools creates the tag if it does not exist yet."""
+        self._request("POST", f"/tags/song/{song_id}", {"name": tag_name})
+
+    def remove_tag(self, song_id: int, tag_id: int) -> None:
+        self._request("DELETE", f"/tags/song/{song_id}/{tag_id}")
+
+    def move_song(self, song: dict, category_id: int) -> None:
+        """Puts the song into another category.
+
+        ChurchTools replaces all of a song's main details on update, so the others are sent back unchanged.
+        Tags are left out, which leaves them as they are.
+        """
+        details = {
+            "name": song["name"],
+            "categoryId": category_id,
+            "author": song.get("author"),
+            "ccli": song.get("ccli"),
+            "copyright": song.get("copyright"),
+            "shouldPractice": bool(song.get("shouldPractice")),
+        }
+        self._request("PUT", f"/songs/{song['id']}", details)
+
+    def _request(self, method: str, path: str, body: Optional[dict] = None) -> Any:
+        headers = dict(self._headers)
+        data = None
+        if body is not None:
+            data = json.dumps(body).encode("utf-8")
+            headers["Content-Type"] = "application/json"
+
+        request = urllib.request.Request(f"{self.base_url}/api{path}", data=data, headers=headers, method=method)
+        try:
+            with self._opener.open(request, timeout=TIMEOUT_SECONDS) as response:
+                return json.loads(response.read().decode("utf-8") or "{}")
+        except urllib.error.HTTPError as error:
+            raise ChurchToolsError(_error_message(error)) from None
+        except (urllib.error.URLError, OSError, ValueError) as error:
+            raise ChurchToolsError(f"ChurchTools could not be reached at {self.base_url} ({error}).") from None
+
+
+def _error_message(error: urllib.error.HTTPError) -> str:
+    if error.code == 401:
+        return "ChurchTools did not accept the login token."
+    if 300 <= error.code < 400:
+        return f"this address leads on to {error.headers.get('Location')}. Enter the domain ChurchTools itself runs on."
+    try:
+        answer = json.loads(error.read().decode("utf-8"))
+        message = answer.get("translatedMessage") or answer.get("message")
+    except (ValueError, AttributeError):
+        message = None
+    details = f": {message}" if message else ""
+    if error.code == 403:
+        return f"not allowed (403){details}. The account needs the right to edit songs in this category (for a move, in both categories)."
+    return f"ChurchTools reported an error ({error.code}){details}."
+
+
+def base_url(domain: str) -> str:
+    """Turns "mychurch", "mychurch.church.tools" or a full address into the address of the ChurchTools instance.
+
+    It always starts with https, so the login token is never sent unencrypted.
+    """
+    domain = domain.strip().split("://")[-1].rstrip("/")
+    if "." not in domain:
+        domain += INSTANCE_DOMAIN
+    return f"https://{domain}"
+
+
+def ask_for_token() -> str:
+    """Asks for the login token without showing it."""
+    # Where the input cannot be hidden, getpass only warns and shows it. The token must not end up on the screen, so stop.
+    warnings.simplefilter("error", getpass.GetPassWarning)
+    try:
+        token = getpass.getpass("Login token (not shown): ").strip()
+    except getpass.GetPassWarning:
+        raise ChurchToolsError("the login token cannot be typed hidden here. Run the script in a normal terminal.") from None
+    # Also keeps the token out of error messages: Python quotes a header it cannot send.
+    if not token or not token.isascii() or not token.isprintable():
+        raise ChurchToolsError("that is not a login token. If pasting with Ctrl+V does not work, try a right-click.")
+    return token
+
+
+def songs_count(count: int) -> str:
+    return "1 song" if count == 1 else f"{count} songs"
+
+
+def same_name(first: str, second: str) -> bool:
+    """Tag and category names count as the same regardless of case and surrounding spaces."""
+    return first.strip().casefold() == second.strip().casefold()
+
+
+def tag_names(song: dict) -> list:
+    return [str(tag.get("name", "")) for tag in song.get("tags") or []]
+
+
+def has_tag(song: dict, name: str) -> bool:
+    return any(same_name(tag_name, name) for tag_name in tag_names(song))
+
+
+@dataclass
+class Selection:
+    """Which songs to work on. Every condition that is given must hold."""
+
+    category_ids: list = field(default_factory=list)  # in any of these
+    not_category_ids: list = field(default_factory=list)
+    tags: list = field(default_factory=list)  # has all of these
+    not_tags: list = field(default_factory=list)
+    title_part: str = ""
+
+    def matches(self, song: dict) -> bool:
+        category_id = (song.get("category") or {}).get("id")
+        return (
+            (not self.category_ids or category_id in self.category_ids)
+            and category_id not in self.not_category_ids
+            and all(has_tag(song, tag) for tag in self.tags)
+            and not any(has_tag(song, tag) for tag in self.not_tags)
+            and self.title_part.casefold() in str(song.get("name", "")).casefold()
+        )
+
+
+@dataclass
+class SongChange:
+    """What happens to one selected song."""
+
+    song: dict
+    tags_to_add: list = field(default_factory=list)  # names
+    tags_to_remove: list = field(default_factory=list)  # the song's tags, with their ids
+    move_to: Optional[dict] = None  # a category
+
+    @property
+    def changes_anything(self) -> bool:
+        return bool(self.tags_to_add or self.tags_to_remove or self.move_to)
+
+    def describe(self) -> str:
+        parts = [f'+ "{name}"' for name in self.tags_to_add] + [f'- "{tag["name"]}"' for tag in self.tags_to_remove]
+        if self.move_to:
+            parts.append(f'move {self.song["category"]["name"]} > {self.move_to["name"]}')
+        return ", ".join(parts)
+
+
+def plan_change(song: dict, add_tags: list, remove_tags: list, move_to: Optional[dict]) -> SongChange:
+    """Works out what has to happen to the song; whatever is already as wanted is left out."""
+    return SongChange(
+        song=song,
+        tags_to_add=[name for name in add_tags if not has_tag(song, name)],
+        tags_to_remove=[tag for tag in song.get("tags") or [] if any(same_name(tag.get("name", ""), name) for name in remove_tags)],
+        move_to=move_to if move_to and (song.get("category") or {}).get("id") != move_to["id"] else None,
+    )
+
+
+def apply_change(churchtools: ChurchTools, change: SongChange) -> None:
+    """Makes the change in the order that does the least harm if a step fails.
+
+    Moving needs the most rights, so it comes first: if it is refused, the song is still as it was.
+    Tags are removed last, so a song never loses a tag without getting the one that replaces it.
+    """
+    if change.move_to:
+        churchtools.move_song(change.song, change.move_to["id"])
+    for name in change.tags_to_add:
+        churchtools.add_tag(change.song["id"], name)
+    for tag in change.tags_to_remove:
+        churchtools.remove_tag(change.song["id"], tag["id"])
+
+
+def find_category(categories: list, name: str) -> dict:
+    for category in categories:
+        if same_name(str(category.get("name", "")), name) or same_name(str(category.get("nameTranslated", "")), name):
+            return category
+    existing = ", ".join(str(category.get("name")) for category in categories)
+    raise ChurchToolsError(f'There is no song category "{name}". Categories: {existing}')
+
+
+def describe_selection(args: argparse.Namespace) -> str:
+    conditions = []
+    if args.category:
+        conditions.append("in " + " or ".join(f'"{name}"' for name in args.category))
+    conditions += [f'not in "{name}"' for name in args.not_category]
+    conditions += [f'tagged "{name}"' for name in args.tag]
+    conditions += [f'not tagged "{name}"' for name in args.not_tag]
+    if args.name:
+        conditions.append(f'title contains "{args.name}"')
+    return ", ".join(conditions) or "all songs"
+
+
+def warn_about_unknown_tags(args: argparse.Namespace, existing_tags: list) -> None:
+    """Points out tag names that do not exist in ChurchTools, which are most likely typos."""
+    for name in args.tag + args.not_tag + args.remove_tag:
+        if not any(same_name(existing, name) for existing in existing_tags):
+            print(f'  Note: there is no song tag "{name}" in ChurchTools.')
+    for name in args.add_tag:
+        if not any(same_name(existing, name) for existing in existing_tags):
+            print(f'  Note: the tag "{name}" does not exist yet; ChurchTools will create it.')
+
+
+def list_songs(songs: list) -> None:
+    for song in songs:
+        tags = ", ".join(tag_names(song)) or "no tags"
+        print(f"  {song['name']}  [{song['category']['name']}]  ({tags})")
+
+
+def parse_arguments() -> argparse.Namespace:
+    parser = argparse.ArgumentParser(
+        description="Selects ChurchTools songs by category, tag and title, and tags or moves them in bulk.",
+        epilog="Without --add-tag, --remove-tag or --move-to, the selected songs are only listed.",
+    )
+    selection = parser.add_argument_group("selection (every condition given must hold)")
+    selection.add_argument("--category", action="append", default=[], metavar="NAME", help='in this song category; repeat for "in any of these"')
+    selection.add_argument("--not-category", action="append", default=[], metavar="NAME", help="not in this song category")
+    selection.add_argument("--tag", action="append", default=[], metavar="NAME", help='has this tag; repeat for "has all of these"')
+    selection.add_argument("--not-tag", action="append", default=[], metavar="NAME", help="does not have this tag")
+    selection.add_argument("--name", default="", metavar="TEXT", help="the song title contains this text")
+    selection.add_argument("--all", action="store_true", help="every song, when no other condition is given")
+    changes = parser.add_argument_group("changes")
+    changes.add_argument("--add-tag", action="append", default=[], metavar="NAME", help="add this tag")
+    changes.add_argument("--remove-tag", action="append", default=[], metavar="NAME", help="remove this tag")
+    changes.add_argument("--move-to", metavar="CATEGORY", help="move the songs into this song category")
+    parser.add_argument("--dry-run", action="store_true", help="only show what would change")
+    parser.add_argument("--yes", action="store_true", help="do not ask before making the changes")
+
+    args = parser.parse_args()
+    has_condition = args.category or args.not_category or args.tag or args.not_tag or args.name
+    if not has_condition and not args.all:
+        parser.error("choose songs with --category, --not-category, --tag, --not-tag or --name, or use --all for every song")
+    for name in args.add_tag:
+        if any(same_name(name, removed) for removed in args.remove_tag):
+            parser.error(f'"{name}" is given with both --add-tag and --remove-tag')
+    return args
+
+
+def main() -> int:
+    args = parse_arguments()
+
+    url = base_url(input("ChurchTools domain (for example mychurch.church.tools): "))
+    try:
+        churchtools = ChurchTools(url, ask_for_token())
+        print(f"\nSigned in to {url} as {churchtools.user_name()}.")
+        categories = churchtools.song_categories()
+        selection = Selection(
+            category_ids=[find_category(categories, name)["id"] for name in args.category],
+            not_category_ids=[find_category(categories, name)["id"] for name in args.not_category],
+            tags=args.tag,
+            not_tags=args.not_tag,
+            title_part=args.name,
+        )
+        move_to = find_category(categories, args.move_to) if args.move_to else None
+        warn_about_unknown_tags(args, churchtools.song_tag_names())
+        selected = [song for song in churchtools.songs(selection.category_ids) if selection.matches(song)]
+    except ChurchToolsError as error:
+        print(f"Stopped: {error}")
+        return 1
+
+    print(f"Selected {songs_count(len(selected))}: {describe_selection(args)}.")
+    if not (args.add_tag or args.remove_tag or move_to):
+        list_songs(selected)
+        return 0
+
+    changes = [plan_change(song, args.add_tag, args.remove_tag, move_to) for song in selected]
+    to_change = [change for change in changes if change.changes_anything]
+    unchanged_count = len(changes) - len(to_change)
+
+    print(f"  {len(to_change):4} to change")
+    print(f"  {unchanged_count:4} already as wanted")
+    if not to_change:
+        print("\nNothing to do.")
+        return 0
+
+    if args.dry_run:
+        print("\nWould change:")
+        for change in to_change:
+            print(f"  {change.song['name']}: {change.describe()}")
+        print("\nDry run: nothing was changed.")
+        return 0
+
+    if not args.yes and input(f"\nChange {songs_count(len(to_change))}? [y/N] ").strip().lower() not in ("y", "yes", "j", "ja"):
+        print("Nothing was changed.")
+        return 0
+
+    failed = 0
+    width = len(str(len(to_change)))
+    for number, change in enumerate(to_change, start=1):
+        prefix = f"  [{number:{width}}/{len(to_change)}] {change.song['name']}: {change.describe()}"
+        try:
+            apply_change(churchtools, change)
+            print(f"{prefix}: done")
+        except ChurchToolsError as error:
+            print(f"{prefix}: FAILED, {error}")
+            failed += 1
+        except KeyboardInterrupt:
+            print(f"\nStopped by you after {number - 1 - failed} songs were changed.")
+            return 130
+
+    print(f"\nDone: {len(to_change) - failed} changed, {failed} failed, {unchanged_count} already as wanted.")
+    return 1 if failed else 0
+
+
+if __name__ == "__main__":
+    try:
+        sys.exit(main())
+    except KeyboardInterrupt:
+        print("\nStopped. Nothing more was changed.")
+        sys.exit(130)
