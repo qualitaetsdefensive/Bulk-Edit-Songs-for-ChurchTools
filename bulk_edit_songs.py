@@ -4,7 +4,7 @@
 #
 # Independent project, not affiliated with ChurchTools Innovations GmbH.
 # Provided as is, without any warranty; use it at your own risk (see the license).
-"""Selects ChurchTools songs by category, tag and title, and tags, moves or deletes them in bulk.
+"""Selects ChurchTools songs by category, tag and title, and exports, tags, moves or deletes them in bulk.
 
 Selection (every condition given must hold; upper and lower case do not matter):
     --category NAME       in this song category; repeat it for "in any of these"
@@ -13,6 +13,9 @@ Selection (every condition given must hold; upper and lower case do not matter):
     --not-tag NAME        does not have this tag; repeatable
     --name TEXT           the song title contains this text
     --all                 every song, when no other condition is given
+
+Export:
+    --export FILE         saves the list of songs as a spreadsheet, FILE.csv or FILE.ods (LibreOffice)
 
 Changes (any combination; without any, the selected songs are only listed):
     --add-tag NAME        repeatable; ChurchTools creates a tag that does not exist yet
@@ -24,6 +27,7 @@ Deletion (not together with other changes):
 
 Examples:
     python bulk_edit_songs.py --category Hymns --not-tag Christmas
+    python bulk_edit_songs.py --all --export songs.ods
     python bulk_edit_songs.py --category Hymns --add-tag Classic
     python bulk_edit_songs.py --tag English --not-category English --move-to English --dry-run
     python bulk_edit_songs.py --category Archive --not-tag Keep --delete
@@ -40,14 +44,19 @@ the command line, where the shell would save it in its history.
 """
 
 import argparse
+import csv
 import getpass
 import json
+import re
 import sys
 import urllib.error
 import urllib.request
 import warnings
+import zipfile
 from dataclasses import dataclass, field
+from pathlib import Path
 from typing import Any, Optional
+from xml.sax.saxutils import escape
 
 TIMEOUT_SECONDS = 30
 # The most songs ChurchTools returns in one list request.
@@ -313,10 +322,69 @@ def list_songs(songs: list) -> None:
         print(f"  {song['name']}  [{song['category']['name']}]  ({tags})")
 
 
+def song_table(songs: list) -> list:
+    """Returns the songs as rows of text for an export, the column names first."""
+    rows = [["ID", "Title", "Category", "Tags", "Author", "Copyright", "CCLI number"]]
+    for song in songs:
+        details = [song["id"], song["name"], song["category"]["name"], ", ".join(tag_names(song))]
+        details += [song.get("author"), song.get("copyright"), song.get("ccli")]
+        rows.append([str(detail or "") for detail in details])
+    return rows
+
+
+def write_csv(rows: list, path: Path) -> None:
+    """Writes a CSV file that Excel opens directly: it needs the mark "utf-8-sig" adds, and in German a semicolon."""
+    with path.open("x", newline="", encoding="utf-8-sig") as file:
+        csv.writer(file, delimiter=";", quoting=csv.QUOTE_ALL).writerows(rows)
+
+
+ODS_TYPE = "application/vnd.oasis.opendocument.spreadsheet"
+ODS_MANIFEST = f"""<?xml version="1.0" encoding="UTF-8"?>
+<manifest:manifest xmlns:manifest="urn:oasis:names:tc:opendocument:xmlns:manifest:1.0" manifest:version="1.2">
+<manifest:file-entry manifest:full-path="/" manifest:version="1.2" manifest:media-type="{ODS_TYPE}"/>
+<manifest:file-entry manifest:full-path="content.xml" manifest:media-type="text/xml"/>
+</manifest:manifest>"""
+ODS_CONTENT = """<?xml version="1.0" encoding="UTF-8"?>
+<office:document-content office:version="1.2"
+    xmlns:office="urn:oasis:names:tc:opendocument:xmlns:office:1.0"
+    xmlns:style="urn:oasis:names:tc:opendocument:xmlns:style:1.0"
+    xmlns:table="urn:oasis:names:tc:opendocument:xmlns:table:1.0"
+    xmlns:text="urn:oasis:names:tc:opendocument:xmlns:text:1.0">
+<office:automatic-styles>
+<style:style style:name="wide" style:family="table-column"><style:table-column-properties style:column-width="5cm"/></style:style>
+</office:automatic-styles>
+<office:body><office:spreadsheet><table:table table:name="Songs">
+<table:table-column table:style-name="wide" table:number-columns-repeated="{column_count}"/>
+{rows}
+</table:table></office:spreadsheet></office:body>
+</office:document-content>"""
+
+
+def write_ods(rows: list, path: Path) -> None:
+    """Writes an OpenDocument spreadsheet, the format of LibreOffice: a zip file with the table as XML."""
+
+    def cell(text: str) -> str:
+        # XML does not allow control characters, and a line break only shows as a paragraph of its own.
+        lines = [re.sub(r"[\x00-\x1f]", " ", line) for line in text.splitlines()]
+        paragraphs = "".join(f"<text:p>{escape(line)}</text:p>" for line in lines)
+        return f'<table:table-cell office:value-type="string">{paragraphs}</table:table-cell>'
+
+    table = "\n".join(f"<table:table-row>{''.join(map(cell, row))}</table:table-row>" for row in rows)
+    with zipfile.ZipFile(path, "x", zipfile.ZIP_DEFLATED) as file:
+        # The format wants its type first and uncompressed, so that programs can recognise the file.
+        file.writestr("mimetype", ODS_TYPE, zipfile.ZIP_STORED)
+        file.writestr("META-INF/manifest.xml", ODS_MANIFEST)
+        file.writestr("content.xml", ODS_CONTENT.format(column_count=len(rows[0]), rows=table))
+
+
+# The file formats of --export, by file ending.
+EXPORT_WRITERS = {".csv": write_csv, ".ods": write_ods}
+
+
 def parse_arguments() -> argparse.Namespace:
     parser = argparse.ArgumentParser(
-        description="Selects ChurchTools songs by category, tag and title, and tags, moves or deletes them in bulk.",
-        epilog="Without --add-tag, --remove-tag, --move-to or --delete, the selected songs are only listed.",
+        description="Selects ChurchTools songs by category, tag and title, and exports, tags, moves or deletes them in bulk.",
+        epilog="Without --export or a change, the selected songs are only listed.",
     )
     selection = parser.add_argument_group("selection (every condition given must hold)")
     selection.add_argument("--category", action="append", default=[], metavar="NAME", help='in this song category; repeat for "in any of these"')
@@ -325,6 +393,8 @@ def parse_arguments() -> argparse.Namespace:
     selection.add_argument("--not-tag", action="append", default=[], metavar="NAME", help="does not have this tag")
     selection.add_argument("--name", default="", metavar="TEXT", help="the song title contains this text")
     selection.add_argument("--all", action="store_true", help="every song, when no other condition is given")
+    export = parser.add_argument_group("export")
+    export.add_argument("--export", type=Path, metavar="FILE", help="save the list of songs as a spreadsheet, FILE.csv or FILE.ods (LibreOffice)")
     changes = parser.add_argument_group("changes")
     changes.add_argument("--add-tag", action="append", default=[], metavar="NAME", help="add this tag")
     changes.add_argument("--remove-tag", action="append", default=[], metavar="NAME", help="remove this tag")
@@ -337,6 +407,10 @@ def parse_arguments() -> argparse.Namespace:
     has_condition = args.category or args.not_category or args.tag or args.not_tag or args.name
     if not has_condition and not args.all:
         parser.error("choose songs with --category, --not-category, --tag, --not-tag or --name, or use --all for every song")
+    if args.export and args.export.suffix.lower() not in EXPORT_WRITERS:
+        parser.error(f"the file name for --export must end in {' or '.join(EXPORT_WRITERS)}")
+    if args.export and args.export.exists():
+        parser.error(f'"{args.export}" already exists. Choose another file name for --export')
     for name in args.add_tag:
         if any(same_name(name, removed) for removed in args.remove_tag):
             parser.error(f'"{name}" is given with both --add-tag and --remove-tag')
@@ -377,8 +451,18 @@ def main() -> int:
         return 1
 
     print(f"Selected {songs_count(len(selected))}: {describe_selection(args)}.")
+    # Before any change, so the file shows the songs as they were.
+    if args.export:
+        try:
+            EXPORT_WRITERS[args.export.suffix.lower()](song_table(selected), args.export)
+        except OSError as error:
+            print(f'Stopped: "{args.export}" could not be written ({error.strerror}).')
+            return 1
+        print(f"Saved the list to {args.export}.")
+
     if not (args.add_tag or args.remove_tag or move_to or args.delete):
-        list_songs(selected)
+        if not args.export:
+            list_songs(selected)
         return 0
 
     changes = [plan_change(song, args.add_tag, args.remove_tag, move_to, args.delete) for song in selected]

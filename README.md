@@ -1,6 +1,6 @@
 # Bulk Edit Songs for ChurchTools
 
-A command line script that selects songs in [ChurchTools](https://church.tools) by category, tag and title, and then adds tags, removes tags, moves the songs to another category or deletes them, all in one go.
+A command line script that selects songs in [ChurchTools](https://church.tools) by category, tag and title, and then exports the list, adds tags, removes tags, moves the songs to another category or deletes them, all in one go.
 
 **Disclaimer:** This is an independent project. It is not affiliated with, endorsed by or supported by ChurchTools Innovations GmbH. The name "ChurchTools" is only used to say what the script works with. Please report problems here, not to the ChurchTools support.
 The script changes and deletes songs in your ChurchTools and cannot undo it. It is provided as is, without any warranty that it works or fits your purpose. You use it at your own risk; the author's liability, for example for lost or changed data, is excluded as far as the [license](LICENSE) and the law allow.
@@ -33,6 +33,15 @@ Every condition you give must hold. Upper and lower case do not matter.
 | `--name TEXT` | have this text in their title | (only once) |
 | `--all` | exist: every song | |
 
+### Export the list
+
+`--export FILE` saves the selected songs as a spreadsheet with ID, title, category, tags, author, copyright and CCLI number. The file ending decides the format:
+
+- `.ods` is the open format of LibreOffice. Every value stays exactly as it is in ChurchTools.
+- `.csv` works with Excel and most other programs (columns separated by semicolons). They may turn some values into numbers, for example `0012345` into `12345`.
+
+An existing file is never overwritten. Together with a change or `--delete`, the file shows the songs as they were before.
+
 ### Change or delete them
 
 | Option | What it does |
@@ -49,6 +58,12 @@ The script says how many songs it would change and asks before it starts. There 
 **Deleting** a song also deletes its arrangements and their files. Agendas that use the song, including past ones, keep their entry but lose the link to it. The script therefore always lists the songs first, and you have to type the confirmation, for example `delete 12`. It also stops if a tag you named does not exist, so a typo in `--not-tag` cannot delete the songs you want to keep.
 
 ### Examples
+
+Save a list of all songs:
+
+```bash
+python bulk_edit_songs.py --all --export songs.ods
+```
 
 Tag all songs in "Hymns" that are not tagged "Modern":
 
