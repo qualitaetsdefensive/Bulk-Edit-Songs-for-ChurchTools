@@ -46,7 +46,7 @@ Together with a change or `--delete`, the file shows the songs as they were befo
 
 ### Export the lyrics files
 
-`--export-files FOLDER` saves the `.sng` and `.txt` files of the selected songs, from all their arrangements, in a new or empty folder. The files keep their names; if two have the same name, the second one becomes `name (2)`. Other files, such as PDFs, are not saved.
+`--export-files FOLDER` saves the `.sng` and `.txt` files of the selected songs, from all their arrangements, in a new or empty folder. Add `--file-type sng` or `--file-type txt` to save only one of the two. The files keep their names; if two have the same name, the second one becomes `name (2)`. Other files, such as PDFs, are not saved.
 
 Together with a change or `--delete`, the files are saved first. If one cannot be saved, the script stops before it changes or deletes anything.
 
@@ -75,10 +75,10 @@ Save a list of all songs and how often they were used:
 python bulk_edit_songs.py --all --export songs.ods
 ```
 
-Save the lyrics files of all songs in "Hymns" in the folder "lyrics":
+Save the `.sng` files of all songs in "Hymns" in the folder "lyrics":
 
 ```bash
-python bulk_edit_songs.py --category Hymns --export-files lyrics
+python bulk_edit_songs.py --category Hymns --export-files lyrics --file-type sng
 ```
 
 Tag all songs in "Hymns" that are not tagged "Modern":

@@ -17,6 +17,7 @@ Selection (every condition given must hold; upper and lower case do not matter):
 Export:
     --export FILE         saves the list of songs as a spreadsheet, FILE.csv or FILE.ods (LibreOffice)
     --export-files FOLDER saves the .sng and .txt files of the songs in this folder
+    --file-type TYPE      saves only one of the two: sng or txt
 
 Changes (any combination; without any, the selected songs are only listed):
     --add-tag NAME        repeatable; ChurchTools creates a tag that does not exist yet
@@ -69,7 +70,7 @@ SONGS_PER_PAGE = 200
 # A name without a dot is a ChurchTools instance name: "mychurch" means mychurch.church.tools.
 INSTANCE_DOMAIN = ".church.tools"
 # The files --export-files saves: SongBeamer files and plain text.
-LYRICS_FILE_TYPES = (".sng", ".txt")
+LYRICS_FILE_TYPES = ("sng", "txt")
 # What goes wrong when there is no connection, or it breaks off.
 CONNECTION_ERRORS = (urllib.error.URLError, http.client.HTTPException, OSError, ValueError)
 
@@ -451,10 +452,11 @@ def write_ods(rows: list, path: Path) -> None:
 EXPORT_WRITERS = {".csv": write_csv, ".ods": write_ods}
 
 
-def lyrics_files(song: dict) -> list:
-    """Returns the .sng and .txt files of all arrangements of the song."""
+def lyrics_files(song: dict, file_types: tuple) -> list:
+    """Returns the files of these types from all arrangements of the song."""
     files = [file for arrangement in song.get("arrangements") or [] for file in arrangement.get("files") or []]
-    return [file for file in files if str(file.get("name", "")).lower().endswith(LYRICS_FILE_TYPES)]
+    endings = tuple(f".{file_type}" for file_type in file_types)
+    return [file for file in files if str(file.get("name", "")).lower().endswith(endings)]
 
 
 def free_file_name(name: str, taken: set) -> str:
@@ -472,16 +474,16 @@ def free_file_name(name: str, taken: set) -> str:
     return free_name
 
 
-def save_lyrics_files(churchtools: ChurchTools, songs: list, folder: Path) -> int:
-    """Saves the .sng and .txt files of the songs in the folder. Returns how many could not be saved."""
+def save_lyrics_files(churchtools: ChurchTools, songs: list, folder: Path, file_types: tuple) -> int:
+    """Saves the files of these types of the songs in the folder. Returns how many could not be saved."""
     folder.mkdir(parents=True, exist_ok=True)
     taken: set = set()
     failed = 0
-    print(f"\nSaving the .sng and .txt files to {folder}:")
+    print(f"\nSaving the {' and '.join(file_types)} files to {folder}:")
     for song in songs:
-        files = lyrics_files(song)
+        files = lyrics_files(song, file_types)
         if not files:
-            print(f"  {song['name']}: no .sng or .txt file")
+            print(f"  {song['name']}: no {' or '.join(file_types)} file")
         for file in files:
             name = free_file_name(file["name"], taken)
             try:
@@ -502,7 +504,10 @@ def run_exports(churchtools: ChurchTools, songs: list, args: argparse.Namespace)
         if args.export:
             EXPORT_WRITERS[args.export.suffix.lower()](song_table(songs), args.export)
             print(f"Saved the list to {args.export}.")
-        return not args.export_files or save_lyrics_files(churchtools, songs, args.export_files) == 0
+        if args.export_files:
+            file_types = (args.file_type,) if args.file_type else LYRICS_FILE_TYPES
+            return save_lyrics_files(churchtools, songs, args.export_files, file_types) == 0
+        return True
     except OSError as error:
         print(f'"{error.filename}" could not be written ({error.strerror}).')
         return False
@@ -523,6 +528,7 @@ def parse_arguments() -> argparse.Namespace:
     export = parser.add_argument_group("export")
     export.add_argument("--export", type=Path, metavar="FILE", help="save the list of songs as a spreadsheet, FILE.csv or FILE.ods (LibreOffice)")
     export.add_argument("--export-files", type=Path, metavar="FOLDER", help="save the .sng and .txt files of the songs in this new or empty folder")
+    export.add_argument("--file-type", choices=LYRICS_FILE_TYPES, help="with --export-files, save only files of this type")
     changes = parser.add_argument_group("changes")
     changes.add_argument("--add-tag", action="append", default=[], metavar="NAME", help="add this tag")
     changes.add_argument("--remove-tag", action="append", default=[], metavar="NAME", help="remove this tag")
@@ -539,6 +545,8 @@ def parse_arguments() -> argparse.Namespace:
         parser.error(f"the file name for --export must end in {' or '.join(EXPORT_WRITERS)}")
     if args.export and args.export.exists():
         parser.error(f'"{args.export}" already exists. Choose another file name for --export')
+    if args.file_type and not args.export_files:
+        parser.error("--file-type only works together with --export-files")
     folder = args.export_files
     if folder and folder.exists() and (not folder.is_dir() or any(folder.iterdir())):
         parser.error(f'"{folder}" is not an empty folder. Choose another folder for --export-files')
